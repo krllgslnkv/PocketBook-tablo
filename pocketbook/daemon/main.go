@@ -41,7 +41,7 @@ var embeddedDefaultConfig []byte
 var embeddedIndexHTML []byte
 
 const (
-	AppVersion        = "v1.0.1"
+	AppVersion        = "v1.0.2"
 	DefaultGithubRepo = "krllgslnkv/PocketBook-tablo"
 )
 
