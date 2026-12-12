@@ -283,6 +283,10 @@
         <option value="ru">&#1056;&#1091;&#1089;&#1089;&#1082;&#1080;&#1081;</option>
       </select>
     </label>
+    <label><span data-i18n="device.proxy">HTTP Proxy (optional)</span>
+      <input id="proxy-url" type="text" placeholder="http://192.168.1.132:7890">
+    </label>
+    <p class="hint" data-i18n="hint.device.proxy">Used for external APIs and IMAP. Local addresses always connect directly.</p>
   </section>
 
 </main>
@@ -331,6 +335,8 @@ var I18N = {
     'device.model': 'PocketBook model / resolution',
     'model.auto': 'Auto-detect (recommended)',
     'device.lang': 'Language',
+    'device.proxy': 'HTTP proxy (optional)',
+    'hint.device.proxy': 'Used for external APIs and IMAP. Local addresses always connect directly.',
     'hint.device.url': 'The page is available at http://{0}.local:8080 from the same network',
     'hint.device.url.with_ip': 'The page is available at http://{0}.local:8080 (or http://{1}:8080) from the same network',
     'hint.city.pending': 'Coordinates will be resolved once connected to a network',
@@ -470,6 +476,8 @@ var I18N = {
     'device.model': 'Модель экрана PocketBook',
     'model.auto': 'Автоопределение (рекомендуется)',
     'device.lang': 'Язык',
+    'device.proxy': 'HTTP-прокси (необязательно)',
+    'hint.device.proxy': 'Используется для внешних API и почты (IMAP). Локальные адреса всегда идут напрямую.',
     'hint.device.url': 'страница доступна как http://{0}.local:8080 из той же сети',
     'hint.device.url.with_ip': 'страница доступна как http://{0}.local:8080 (или http://{1}:8080) из той же сети',
     'hint.city.pending': 'координаты определятся при подключении к сети',
@@ -1608,6 +1616,8 @@ function loadConfig() {
     el('device-name').value = state.device_name;
     state.screen_model = cfg.screen_model || 'auto';
     if (el('screen-model')) el('screen-model').value = state.screen_model;
+    state.proxy_url = cfg.proxy_url || '';
+    if (el('proxy-url')) el('proxy-url').value = state.proxy_url;
     updateCanvasResolution(state.screen_model);
     el('lang').value = state.lang;
     state.loaded = true;
@@ -1875,6 +1885,7 @@ function handleFieldChange(e) {
 
   if (tgt.id === 'device-city') { state.city = tgt.value; updateCityHint(); return; }
   if (tgt.id === 'device-name') { updateDeviceNameHint(tgt.value); return; }
+  if (tgt.id === 'proxy-url') { state.proxy_url = tgt.value; return; }
 }
 // 'change' — для чекбоксов и select (не все браузеры шлют 'input' по клику
 // на checkbox одинаково надёжно), 'input' — для текстовых полей.
@@ -1892,6 +1903,7 @@ function save() {
   var payload = {
     device_name: el('device-name').value || 'pb-tablo',
     screen_model: el('screen-model') ? el('screen-model').value : (state.screen_model || 'auto'),
+    proxy_url: el('proxy-url') ? el('proxy-url').value.trim() : (state.proxy_url || ''),
     timezone_minutes: state.timezone_minutes,
     city: state.city,
     lang: state.lang,

@@ -105,6 +105,7 @@ type Settings struct {
 	CityResolved    string      `json:"city_resolved"`
 	CityLat         float64     `json:"city_lat"`
 	CityLon         float64     `json:"city_lon"`
+	ProxyURL        string      `json:"proxy_url,omitempty"`
 	APPassword      string      `json:"ap_password,omitempty"`
 	Networks        []Network   `json:"networks"`
 	Connectors      []Connector `json:"connectors"`
@@ -378,16 +379,87 @@ func getLocalIP() string {
 	return ""
 }
 
-func getHTTPClient(timeout time.Duration) *http.Client {
+func (d *Daemon) getProxyFunc() func(*http.Request) (*url.URL, error) {
+	d.mu.Lock()
+	raw := strings.TrimSpace(d.settings.ProxyURL)
+	d.mu.Unlock()
+	if raw == "" {
+		return http.ProxyFromEnvironment
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return http.ProxyFromEnvironment
+	}
+	return func(req *http.Request) (*url.URL, error) {
+		host := req.URL.Hostname()
+		if host == "localhost" || host == "127.0.0.1" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".lan") {
+			return nil, nil
+		}
+		if ip := net.ParseIP(host); ip != nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
+			return nil, nil
+		}
+		return parsed, nil
+	}
+}
+
+func (d *Daemon) httpClient(timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout: timeout,
 		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
+			Proxy:             d.getProxyFunc(),
+			DisableKeepAlives: true,
 			TLSClientConfig: &tls.Config{
 				InsecureSkipVerify: true, // PocketBook OS has no CA certificate bundle in /etc/ssl
 			},
 		},
 	}
+}
+
+func (d *Daemon) dialWithProxy(network, addr string, timeout time.Duration) (net.Conn, error) {
+	d.mu.Lock()
+	raw := strings.TrimSpace(d.settings.ProxyURL)
+	d.mu.Unlock()
+	if raw == "" {
+		return net.DialTimeout(network, addr, timeout)
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return net.DialTimeout(network, addr, timeout)
+	}
+	conn, err := net.DialTimeout("tcp", parsed.Host, timeout)
+	if err != nil {
+		return nil, err
+	}
+	conn.SetDeadline(time.Now().Add(timeout))
+	req := fmt.Sprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", addr, addr)
+	if _, err := conn.Write([]byte(req)); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	br := bufio.NewReader(conn)
+	statusLine, err := br.ReadString('\n')
+	if err != nil || !strings.Contains(statusLine, " 200") {
+		conn.Close()
+		return nil, fmt.Errorf("proxy CONNECT failed: %s (%v)", strings.TrimSpace(statusLine), err)
+	}
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			conn.Close()
+			return nil, err
+		}
+		if line == "\r\n" || line == "\n" {
+			break
+		}
+	}
+	conn.SetDeadline(time.Time{})
+	return conn, nil
 }
 
 func startMDNSResponder(names []string) {
@@ -479,7 +551,7 @@ func startMDNSResponder(names []string) {
 // -----------------------------------------------------------------------------
 
 func (d *Daemon) pollBinanceTicker(c Connector) {
-	client := getHTTPClient(5 * time.Second)
+	client := d.httpClient(10 * time.Second)
 	resp, err := client.Get(c.URL)
 	if err != nil {
 		d.mu.Lock()
@@ -527,7 +599,7 @@ func (d *Daemon) pollBinanceTicker(c Connector) {
 }
 
 func (d *Daemon) pollBinanceKlines(c Connector) {
-	client := getHTTPClient(5 * time.Second)
+	client := d.httpClient(10 * time.Second)
 	resp, err := client.Get(c.URL)
 	if err != nil {
 		return
@@ -565,7 +637,7 @@ func (d *Daemon) pollBinanceKlines(c Connector) {
 }
 
 func (d *Daemon) pollFiatRates(c Connector) {
-	client := getHTTPClient(5 * time.Second)
+	client := d.httpClient(10 * time.Second)
 	resp, err := client.Get(c.URL)
 	if err != nil {
 		d.mu.Lock()
@@ -685,7 +757,7 @@ func (d *Daemon) pollGeocode(c Connector) {
 	}
 
 	url := fmt.Sprintf("https://geocoding-api.open-meteo.com/v1/search?name=%s&count=1&language=ru&format=json", url.QueryEscape(city))
-	client := getHTTPClient(5 * time.Second)
+	client := d.httpClient(10 * time.Second)
 	resp, err := client.Get(url)
 	if err != nil {
 		log.Printf("Geocode error: %v", err)
@@ -742,7 +814,7 @@ func (d *Daemon) pollWeather(c Connector) {
 	}
 	url := fmt.Sprintf("https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto", lat, lon)
 
-	client := getHTTPClient(5 * time.Second)
+	client := d.httpClient(10 * time.Second)
 	resp, err := client.Get(url)
 	if err != nil {
 		d.mu.Lock()
@@ -848,8 +920,9 @@ func (d *Daemon) pollHomeAssistant(c Connector) {
 		return
 	}
 	tr := &http.Transport{
-		Proxy:           http.ProxyFromEnvironment,
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: c.Insecure},
+		Proxy:             http.ProxyFromEnvironment,
+		DisableKeepAlives: true,
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: c.Insecure},
 	}
 	client := &http.Client{Transport: tr, Timeout: 8 * time.Second}
 
@@ -968,7 +1041,7 @@ func (d *Daemon) pollClaudeLimits(c Connector) {
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("User-Agent", "tablo/0.1.0")
 
-	client := getHTTPClient(5 * time.Second)
+	client := d.httpClient(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		d.mu.Lock()
@@ -1043,7 +1116,7 @@ func (d *Daemon) pollCodexLimits(c Connector) {
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("User-Agent", "tablo/0.1.0")
 
-	client := getHTTPClient(5 * time.Second)
+	client := d.httpClient(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		d.mu.Lock()
@@ -1563,7 +1636,7 @@ func (d *Daemon) pollAntigravityLimits(c Connector) {
 		return
 	}
 
-	client := getHTTPClient(10 * time.Second)
+	client := d.httpClient(10 * time.Second)
 
 	if refreshToken != "" && token == "" {
 		token = d.refreshAntigravityAccessToken(client, c.ID, refreshToken)
@@ -1887,15 +1960,22 @@ func (d *Daemon) pollIMAP(c Connector) {
 		host += ":993"
 	}
 
-	conn, err := tls.Dial("tcp", host, &tls.Config{ServerName: strings.Split(host, ":")[0], InsecureSkipVerify: true})
+	rawConn, err := d.dialWithProxy("tcp", host, 7*time.Second)
 	if err != nil {
 		d.mu.Lock()
 		d.failed[c.ID] = "IMAP TLS error: " + err.Error()
 		d.mu.Unlock()
 		return
 	}
+	conn := tls.Client(rawConn, &tls.Config{ServerName: strings.Split(host, ":")[0], InsecureSkipVerify: true})
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(7 * time.Second))
+	if err := conn.Handshake(); err != nil {
+		d.mu.Lock()
+		d.failed[c.ID] = "IMAP TLS error: " + err.Error()
+		d.mu.Unlock()
+		return
+	}
 
 	r := bufio.NewReader(conn)
 	tp := textproto.NewReader(r)
@@ -2692,7 +2772,7 @@ func (d *Daemon) handleOtaCheck(w http.ResponseWriter, r *http.Request) {
 	req.Header.Set("User-Agent", "PocketBook-Tablo/"+AppVersion)
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := d.httpClient(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		json.NewEncoder(w).Encode(map[string]interface{}{
@@ -2784,9 +2864,7 @@ func (d *Daemon) handleOtaGithub(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Header.Set("User-Agent", "PocketBook-Tablo/"+AppVersion)
 
-	client := &http.Client{
-		Timeout: 5 * time.Minute,
-	}
+	client := d.httpClient(5 * time.Minute)
 
 	resp, err := client.Do(req)
 	if err != nil {
