@@ -41,7 +41,7 @@ var embeddedDefaultConfig []byte
 var embeddedIndexHTML []byte
 
 const (
-	AppVersion        = "v1.0.2"
+	AppVersion        = "v1.0.3"
 	DefaultGithubRepo = "krllgslnkv/PocketBook-tablo"
 )
 
@@ -2354,7 +2354,12 @@ func (d *Daemon) showOnPocketBook() {
 	}
 	exec.Command("killall", "-9", "picviewer.app").Run()
 	time.Sleep(150 * time.Millisecond)
-	exec.Command("/ebrmain/bin/openbook", d.imgPath).Start()
+	cmd := exec.Command("/ebrmain/bin/openbook", d.imgPath)
+	if err := cmd.Start(); err == nil {
+		go func() {
+			_ = cmd.Wait()
+		}()
+	}
 }
 
 // -----------------------------------------------------------------------------
@@ -2899,6 +2904,15 @@ func (d *Daemon) handleOtaGithub(w http.ResponseWriter, r *http.Request) {
 // -----------------------------------------------------------------------------
 
 func main() {
+	// Reap any leftover zombie child processes (e.g. inherited across syscall.Exec)
+	for {
+		var ws syscall.WaitStatus
+		pid, err := syscall.Wait4(-1, &ws, syscall.WNOHANG, nil)
+		if pid <= 0 || err != nil {
+			break
+		}
+	}
+
 	port := flag.Int("port", 8080, "Web Portal HTTP port")
 	cfgPath := flag.String("config", "config.json", "Path to config.json")
 	htmlPath := flag.String("html", "index.html", "Path to firmware/data/index.html")
