@@ -41,7 +41,7 @@ var embeddedDefaultConfig []byte
 var embeddedIndexHTML []byte
 
 const (
-	AppVersion        = "v1.0.3"
+	AppVersion        = "v1.0.4"
 	DefaultGithubRepo = "krllgslnkv/PocketBook-tablo"
 )
 
@@ -3027,11 +3027,20 @@ func main() {
 			if userSettings.City != "" {
 				settings.City = userSettings.City
 			}
+			if userSettings.CityResolved != "" {
+				settings.CityResolved = userSettings.CityResolved
+			}
 			if userSettings.CityLat != 0 {
 				settings.CityLat = userSettings.CityLat
 			}
 			if userSettings.CityLon != 0 {
 				settings.CityLon = userSettings.CityLon
+			}
+			if userSettings.ProxyURL != "" {
+				settings.ProxyURL = userSettings.ProxyURL
+			}
+			if userSettings.APPassword != "" {
+				settings.APPassword = userSettings.APPassword
 			}
 			settings.TimezoneMinutes = userSettings.TimezoneMinutes
 			settings.ActiveDashboard = userSettings.ActiveDashboard
